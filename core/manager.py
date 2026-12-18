@@ -246,6 +246,7 @@ class BaseAIClient(ABC):
             'quality_failure_count': 0,
             'consecutive_quality_failures': 0,
             'quality_score': 100.0,
+            'quality_feedback_at': None,
         }
 
         self.test_prompt = "If you are working, please respond with 'OK'."
@@ -421,6 +422,7 @@ class BaseAIClient(ABC):
         """记录业务结果质量，不把 schema 不合格误报成网络故障。"""
         with self._lock:
             self._status['quality_feedback_count'] += 1
+            self._status['quality_feedback_at'] = time.monotonic()
             if valid:
                 self._status['consecutive_quality_failures'] = 0
             else:
@@ -1564,6 +1566,15 @@ class AIClientManager:
         quality_score = float(client.get_status('quality_score') or 0.0)
         quality_streak = int(client.get_status('consecutive_quality_failures') or 0)
         quality_penalty = (100.0 - quality_score) + quality_streak * 10.0
+        if 'free_preferred' in (getattr(client, 'tags', None) or ()):
+            # 仅衰减业务质量对排序的影响，原始质量分、熔断与预算不变。
+            last = client.get_status('quality_feedback_at')
+            if last is not None:
+                age = max(0.0, time.monotonic() - last)
+                window = 600.0 if quality_streak >= 2 else 300.0
+                if quality_streak < 2:
+                    quality_penalty *= 0.4
+                quality_penalty *= max(0.0, 1.0 - age / window)
         return (getattr(client, 'priority', CLIENT_PRIORITY_NORMAL)
                 + penalty + runtime_penalty + quality_penalty + pressure * 0.01)
 

@@ -249,3 +249,51 @@ def test_permanent_failure_is_quarantined_until_manual_recovery():
     # 手动检查请求已执行，但预置响应不包含健康检查要求的 OK，因此不会误判恢复。
     assert len(client.calls) == 2
     assert client.calls[-1]["is_health_check"] is True
+
+
+def test_free_preferred_recovers_rank_without_erasing_feedback(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    manager = AIClientManager()
+    free = FakeClient(priority=1, tags=["free_preferred"])
+    paid = FakeClient(priority=10)
+    paid.name = "paid"
+    manager.register_client(free)
+    manager.register_client(paid)
+
+    def pick(**kwargs):
+        chosen = manager.get_available_client("task", **kwargs)
+        manager.release_client("task")
+        return chosen
+
+    assert pick() is free
+    manager.report_client_feedback(free, None, valid=False)
+    assert pick() is paid
+    manager.report_client_feedback(free, None, valid=True)
+    assert free.get_status("quality_score") == 84.0
+    assert pick() is free
+    manager.report_client_feedback(free, None, valid=False)
+    manager.report_client_feedback(free, None, valid=False)
+    now[0] += 300
+    assert pick() is paid
+    now[0] += 300
+    assert pick() is free
+    assert pick(avoid_client_names={free.name}) is paid
+    assert free.get_status("consecutive_quality_failures") == 2
+    assert free.get_status("quality_score") < 60
+    assert free.get_status("error_count") == 0
+
+
+def test_only_tagged_clients_get_idle_relief(monkeypatch):
+    now = [50.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    free = FakeClient(priority=1, tags=["free_preferred"])
+    normal = FakeClient(priority=1)
+    for client in (free, normal):
+        client.record_quality_feedback(False)
+    key = AIClientManager._client_scheduling_key
+    assert key(normal) == 31 and key(free) == 13
+    now[0] += 150
+    assert key(normal) == 31 and key(free) == 7
+    now[0] += 150
+    assert key(normal) == 31 and key(free) == 1
